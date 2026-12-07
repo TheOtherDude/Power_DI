@@ -10,9 +10,23 @@ local yield_counter = 0
 local function iterate_queue()
     local item = queue[1]
     if item then
+        local metrics = item.metrics
+        local slice_t0 = metrics and os.clock() or nil
         local status, output = coroutine.resume(item.co)
+        if metrics then
+            local slice_ms = (os.clock() - slice_t0) * 1000
+            metrics.work_ms = metrics.work_ms + slice_ms
+            if slice_ms > metrics.max_slice_ms then
+                metrics.max_slice_ms = slice_ms
+            end
+            metrics.slices = metrics.slices + 1
+            local mem_kb = collectgarbage("count")
+            if mem_kb > metrics.peak_kb then
+                metrics.peak_kb = mem_kb
+            end
+        end
         if status == true then
-            if output ~= coroutine then
+            if coroutine.status(item.co) == "dead" then
                 table.remove(queue, 1)
                 item.promise:resolve(output)
             end
@@ -44,9 +58,13 @@ coroutine_manager.new = function(fn, ...)
     local coroutine_function = callback(fn,...)
     local co = coroutine.create(coroutine_function)
     local promise = PDI.promise:new()
+    local first_arg = select(1, ...)
     local temp_table = {}
     temp_table.co = co
     temp_table.promise = promise
+    if type(first_arg) == "table" and first_arg._metrics then
+        temp_table.metrics = first_arg._metrics
+    end
     table.insert(queue, temp_table)
     return promise
 end

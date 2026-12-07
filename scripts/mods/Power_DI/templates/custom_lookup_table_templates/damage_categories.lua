@@ -3,6 +3,7 @@ local damage_categories = {}
 local damage_profile_templates = {
     ["mloc_1_melee_weapon_damage"] = {
         require("scripts/settings/equipment/weapon_templates/chain_swords/settings_templates/chain_sword_damage_profile_templates"),
+        require("scripts/settings/equipment/weapon_templates/ogryn_hammers_2h/settings_templates/ogryn_hammer_2h_damage_profile_templates"),
         require("scripts/settings/equipment/weapon_templates/chain_swords_2h/settings_templates/chain_sword_2h_damage_profile_templates"),
         require("scripts/settings/equipment/weapon_templates/chain_axes/settings_templates/chain_axe_damage_profile_templates"),
         require("scripts/settings/equipment/weapon_templates/combat_axes/settings_templates/combat_axe_damage_profile_templates"),
@@ -81,6 +82,7 @@ local damage_profile_templates = {
     ["mloc_6_environmental_damage"] = {
         require("scripts/settings/damage/damage_profiles/prop_damage_profile_templates"),
         require("scripts/settings/damage/damage_profiles/minion_damage_profile_templates"),
+        require("scripts/settings/damage/damage_profiles/spillway_wizard_damage_profile_templates"),
         require("scripts/settings/damage/damage_profiles/trap_damage_profile_templates"),
     },
     ["mloc_7_other_damage"] = {
@@ -142,14 +144,18 @@ damage_categories["broker_punk_rage_shout"] = "mloc_4_combat_ability_damage"
 damage_categories["broker_stimm_field"] = "mloc_4_combat_ability_damage"
 damage_categories["broker_stimm_field_close"] = "mloc_4_combat_ability_damage"
 damage_categories["broker_vultures_mark_aoe_stagger"] = "mloc_3_blitz_damage"
+damage_categories["cryptic_arc_chain_lightning_link_damage"] = "mloc_3_blitz_damage"
+damage_categories["arc_damage_on_melee_hit"] = "mloc_5_debuff_damage"
 damage_categories["cryptic_corruption_resistance_doom_tick"] = "mloc_7_other_damage" -- Ablative Wards Talent
 damage_categories["companion_servo_skull_flamer"] = "mloc_4_combat_ability_damage" -- Purgator Servoskull
 damage_categories["cryptic_discharge_shock_damage"] = "mloc_4_combat_ability_damage" -- Voltaic Emitter
 damage_categories["cryptic_discharge_weapon_shock"] = "mloc_4_combat_ability_damage" -- Voltaic Emitter
+damage_categories["cryptic_discharge_explosion"] = "mloc_4_combat_ability_damage"
+damage_categories["cryptic_discharge_weapon_malfunction_explosion"] = "mloc_4_combat_ability_damage"
 damage_categories["discharge_chain_jump_damage"] = "mloc_4_combat_ability_damage"       -- Voltaic Emitter
 damage_categories["cryptic_overload_keystone_debuff_explosion"] = "mloc_7_other_damage" -- Critical Power Overload
-damage_categories["force_field_explosion_damage "] = "mloc_3_blitz_damage" -- Integrated Refration Emitter
-damage_categories["force_field_chain_jump_damage"] = "mloc_3_blitz_damage" -- Integrated Refration Emitter (Voltaic Resistance)
+damage_categories["force_field_explosion_damage"] = "mloc_3_blitz_damage" -- Integrated Refraction Emitter
+damage_categories["force_field_chain_jump_damage"] = "mloc_3_blitz_damage" -- Integrated Refraction Emitter (Voltaic Resistance)
 
 damage_profile_templates = nil
 

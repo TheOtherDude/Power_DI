@@ -452,5 +452,22 @@ local minion_categories = {
 		display_name = "loc_breed_display_name_renegade_vanguard",
 		armor_type = "loc_weapon_stats_display_armored",
 	},
+	-- Boss enemies introduced in 1.13.0
+	renegade_wizard = {
+		attack_type = "loc_contract_task_weapon_type_ranged",
+		faction = "loc_contract_task_enemy_type_traitor",
+		type = "mloc_monstrosity",
+		class = "loc_breed_display_name_renegade_wizard_spillway",
+		display_name = "loc_breed_display_name_renegade_wizard_spillway",
+		armor_type = "loc_weapon_stats_display_armored",
+	},
+	chaos_daemonhost_torment = {
+		attack_type = "loc_contract_task_weapon_type_melee",
+		faction = "mloc_chaos_faction",
+		type = "mloc_monstrosity",
+		class = "loc_breed_display_name_chaos_daemonhost",
+		display_name = "loc_torment_daemonhost_name",
+		armor_type = "loc_glossary_armour_type_resistant",
+	},
 }
  return minion_categories

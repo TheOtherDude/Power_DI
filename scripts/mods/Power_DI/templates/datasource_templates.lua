@@ -19,6 +19,12 @@ local get_position = utilities.get_position
 local get_gameplay_time = utilities.get_gameplay_time
 local vector_to_string = utilities.vector_to_string
 
+local add_debug_buff_template_name = function (data)
+    if mod:get("debug_mode") then
+        data.buff_template_name = NetworkLookup.buff_templates[data.buff_template_id]
+    end
+end
+
 --Function to lookup which data location to use for the buff functions--
 local buff_data_location_lookup = function (class_name)
     local lookup = {
@@ -206,7 +212,7 @@ local rpc_player_unit_exit_coherency = function (self, channel_id, game_object_i
 
     output_table[#output_table+1] = temp_table
 end
-local rpc_add_buff = function(self, channel_id, game_object_id, buff_template_id, server_index, optional_lerp_value, optional_item_slot_id, optional_parent_buff_template_id, from_specialization)
+local rpc_add_buff = function(self, channel_id, game_object_id, buff_template_id, server_index, owner_unit_id, optional_lerp_value, optional_item_slot_id, optional_parent_buff_template_id, from_specialization)
 
     local class_name = self.__class_name
     local output_table = buff_data_location_lookup(class_name)
@@ -224,6 +230,9 @@ local rpc_add_buff = function(self, channel_id, game_object_id, buff_template_id
     temp_table.time = get_gameplay_time()
     
     temp_table.buff_template_id = buff_template_id
+    add_debug_buff_template_name(temp_table)
+    temp_table.buff_rpc_version = 2
+    temp_table.owner_unit_id = owner_unit_id
     temp_table.optional_lerp_value = optional_lerp_value
     temp_table.optional_parent_buff_id = optional_parent_buff_template_id
     temp_table.optional_item_slot_id = optional_item_slot_id
@@ -233,7 +242,7 @@ local rpc_add_buff = function(self, channel_id, game_object_id, buff_template_id
     buff_lookup_table[server_index_uuid] = temp_table
     output_table[#output_table+1] = temp_table
 end
-local rpc_add_buff_with_stacks = function(self, channel_id, game_object_id, buff_template_id, server_index_array, optional_lerp_value, optional_item_slot_id, optional_parent_buff_template_id)
+local rpc_add_buff_with_stacks = function(self, channel_id, game_object_id, buff_template_id, server_index_array, owner_unit_id, optional_lerp_value, optional_item_slot_id, optional_parent_buff_template_id)
 
     local class_name = self.__class_name
     local output_table = buff_data_location_lookup(class_name)
@@ -241,7 +250,6 @@ local rpc_add_buff_with_stacks = function(self, channel_id, game_object_id, buff
     local unit_spawner_manager = managers_state.unit_spawner
     local unit = unit_spawner_manager:unit(game_object_id)
     local unit_uuid = get_unit_uuid(unit)
-    local server_index_uuid = unit_uuid.."_"..server_index_array[1]
 
     local temp_table = {}
 
@@ -251,11 +259,19 @@ local rpc_add_buff_with_stacks = function(self, channel_id, game_object_id, buff
     temp_table.time = get_gameplay_time()
     
     temp_table.buff_template_id = buff_template_id
+    add_debug_buff_template_name(temp_table)
+    temp_table.buff_rpc_version = 2
+    temp_table.owner_unit_id = owner_unit_id
     temp_table.optional_lerp_value = optional_lerp_value
     temp_table.optional_parent_buff_id = optional_parent_buff_template_id
     temp_table.optional_item_slot_id = optional_item_slot_id
 
-    buff_lookup_table[server_index_uuid] = temp_table
+    temp_table.server_indices = {}
+    for i = 1, #server_index_array do
+        local index = server_index_array[i]
+        temp_table.server_indices[i] = index
+        buff_lookup_table[unit_uuid.."_"..index] = temp_table
+    end
     output_table[#output_table+1] = temp_table
 end
 local rpc_remove_buff = function(self, channel_id, game_object_id, server_index)
@@ -280,13 +296,20 @@ local rpc_remove_buff = function(self, channel_id, game_object_id, server_index)
     temp_table.time = get_gameplay_time()
     
     temp_table.buff_template_id = buff_lookup.buff_template_id
+    add_debug_buff_template_name(temp_table)
     temp_table.optional_lerp_value = buff_lookup.optional_lerp_value
-    temp_table.optional_parent_buff_id = buff_lookup.optional_parent_buff_template_id
+    temp_table.optional_parent_buff_id = buff_lookup.optional_parent_buff_id
     temp_table.optional_item_slot_id = buff_lookup.optional_item_slot_id
     temp_table.from_specialization = buff_lookup.from_specialization
     temp_table.server_index = server_index
 
     output_table[#output_table+1] = temp_table
+    buff_lookup_table[server_index_uuid] = nil
+end
+local rpc_remove_buff_stacks = function(self, channel_id, game_object_id, server_index_array)
+    for i = 1, #server_index_array do
+        rpc_remove_buff(self, channel_id, game_object_id, server_index_array[i])
+    end
 end
 local rpc_buff_batched_proc_set_active_time = function(self, channel_id, game_object_id, server_index_array, activation_frame)
     local class_name = self.__class_name
@@ -308,10 +331,11 @@ local rpc_buff_batched_proc_set_active_time = function(self, channel_id, game_ob
             temp_table.unit_uuid = unit_uuid
             temp_table.unit_position = get_position(unit)
             temp_table.time = get_gameplay_time()
-            
+
             temp_table.buff_template_id = buff_lookup.buff_template_id
+            add_debug_buff_template_name(temp_table)
             temp_table.optional_lerp_value = buff_lookup.optional_lerp_value
-            temp_table.optional_parent_buff_id = buff_lookup.optional_parent_buff_template_id
+            temp_table.optional_parent_buff_id = buff_lookup.optional_parent_buff_id
             temp_table.optional_item_slot_id = buff_lookup.optional_item_slot_id
             temp_table.from_specialization = buff_lookup.from_specialization
             temp_table.activation_frame = activation_frame
@@ -342,8 +366,9 @@ local rpc_buff_set_start_time = function(self, channel_id, game_object_id, serve
     temp_table.time = get_gameplay_time()
     
     temp_table.buff_template_id = buff_lookup.buff_template_id
+    add_debug_buff_template_name(temp_table)
     temp_table.optional_lerp_value = buff_lookup.optional_lerp_value
-    temp_table.optional_parent_buff_id = buff_lookup.optional_parent_buff_template_id
+    temp_table.optional_parent_buff_id = buff_lookup.optional_parent_buff_id
     temp_table.optional_item_slot_id = buff_lookup.optional_item_slot_id
     temp_table.from_specialization = buff_lookup.from_specialization
     temp_table.activation_frame = activation_frame
@@ -1116,7 +1141,9 @@ end
 local PUME_update = function (self, unit, dt, t)
     local output_table = data_locations.PlayerUnitStatus()
     local active_player_states = mod.cache.active_player_states
-    local unit_data_extension = self._unit_data_extension
+    local unit_data_extension = ScriptUnit.extension(unit, "unit_data_system")
+    assert(unit_data_extension, "Power DI: PlayerUnitMoodExtension.update requires unit_data_system")
+
     local character_state_component = self._character_state_read_component
     local disabled_character_state_component = unit_data_extension:read_component("disabled_character_state")
     local state_name = character_state_component.state_name
@@ -1217,6 +1244,8 @@ local PlayerAbilityExtensionUpdate = function(self, unit, dt, t)
             local ability_components = self._ability_components or self._components
             local component = ability_components[ability_type]
             local current_num_charges = component.num_charges
+            local equipped_ability = self:ability_is_equipped(ability_type)
+            local ability_name = equipped_ability and equipped_ability.name
 
             if previous_num_charges ~= current_num_charges then
                 local output_table = data_locations.PlayerAbilities()
@@ -1226,6 +1255,7 @@ local PlayerAbilityExtensionUpdate = function(self, unit, dt, t)
                 temp_table.ability_type = ability_type
                 temp_table.player_unit_position = get_position(unit)
                 temp_table.charge_delta = current_num_charges - previous_num_charges
+                temp_table.ability_name = ability_name
                 temp_table.time = get_gameplay_time()
 
                 output_table[#output_table+1] = temp_table
@@ -1299,6 +1329,7 @@ datasource_templates = {
                     rpc_add_buff = rpc_add_buff,
                     rpc_add_buff_with_stacks = rpc_add_buff_with_stacks,
                     rpc_remove_buff = rpc_remove_buff,
+                    rpc_remove_buff_stacks = rpc_remove_buff_stacks,
                     rpc_buff_batched_proc_set_active_time = rpc_buff_batched_proc_set_active_time,
                     rpc_buff_set_start_time = rpc_buff_set_start_time,
                 },
@@ -1308,6 +1339,7 @@ datasource_templates = {
                 hook_functions = {
                     rpc_add_buff = rpc_add_buff,
                     rpc_remove_buff = rpc_remove_buff,
+                    rpc_remove_buff_stacks = rpc_remove_buff_stacks,
                     rpc_buff_batched_proc_set_active_time = rpc_buff_batched_proc_set_active_time,
                     rpc_buff_set_start_time = rpc_buff_set_start_time,
                 },
@@ -1322,6 +1354,7 @@ datasource_templates = {
                     rpc_add_buff = rpc_add_buff,
                     rpc_add_buff_with_stacks = rpc_add_buff_with_stacks,
                     rpc_remove_buff = rpc_remove_buff,
+                    rpc_remove_buff_stacks = rpc_remove_buff_stacks,
                     rpc_buff_batched_proc_set_active_time = rpc_buff_batched_proc_set_active_time,
                     rpc_buff_set_start_time = rpc_buff_set_start_time,
                 },
@@ -1329,6 +1362,7 @@ datasource_templates = {
         },
     },
     {   name = "UnitSpawnerManager",
+        storage = "map",
         hook_templates = {
             {
                 hook_class = CLASS.UnitSpawnerManager,
@@ -1339,6 +1373,7 @@ datasource_templates = {
         },
     },
     {   name = "PlayerProfiles",
+        storage = "map",
         hook_templates = {},
     },
     {   name = "PickupSystem",
@@ -1487,6 +1522,9 @@ datasource_templates = {
                 hook_class = CLASS.PlayerUnitMoodExtension,
                 hook_functions = {
                     update = PUME_update,
+                },
+                additional_outputs = {
+                    "PlayerAbilities",
                 },
             },
         },

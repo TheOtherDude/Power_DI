@@ -14,6 +14,7 @@ local ScriptWorld = require("scripts/foundation/utilities/script_world")
 local PlayerInfo = require("scripts/managers/data_service/services/social/player_info")
 
 local circumstance_templates = require("scripts/settings/circumstance/circumstance_templates")
+local DangerSettings = require("scripts/settings/difficulty/danger_settings")
 local ScrollbarPassTemplates = require("scripts/ui/pass_templates/scrollbar_pass_templates")
 local DropdownPassTemplates = require("scripts/ui/pass_templates/dropdown_pass_templates")
 local TextInputPassTemplates = require("scripts/ui/pass_templates/text_input_pass_templates")
@@ -26,6 +27,7 @@ local input_service = input_manager and input_manager:get_input_service("View")
 
 local UIManager = Managers.ui
 local PDI, render_settings, sizes, packages_loaded, main_view_instance, selected_session_id, load_session, loaded_session, delete_session, selected_report_id, load_report, loaded_report, user_reports, loading, load_edit, edit_mode_cache, error_message, in_game, focussed_hotspot, localize, delete_animation_progress, active_scenegraph
+local sessions_search_text = ""
 local force_report_generation = false
 
 local ui_manager = {}
@@ -1038,6 +1040,27 @@ local function generate_scenegraph (scenegraph_name, widgets, widgets_by_name)
             horizontal_alignment = "left",
             size = sizes.header_tab,
             position = {sizes.header_tab[1] + sizes.padding_half,sizes.padding_half,0}
+        },
+        sessions_search_component = {
+            parent = "header",
+            vertical_alignment = "center",
+            horizontal_alignment = "left",
+            size = {sizes.header_tab[1]*2 + sizes.padding + 100, sizes.header_tab[2]-sizes.padding},
+            position = {sizes.header_tab[1]*2 + sizes.padding_half + sizes.padding, 0, 0}
+        },
+        sessions_search_bar = {
+            parent = "sessions_search_component",
+            vertical_alignment = "center",
+            horizontal_alignment = "left",
+            size = {sizes.header_tab[1]*2, sizes.header_tab[2]-sizes.padding},
+            position = {0,0,0}
+        },
+        sessions_search_count = {
+            parent = "sessions_search_component",
+            vertical_alignment = "center",
+            horizontal_alignment = "left",
+            size = {100, sizes.header_tab[2]-sizes.padding},
+            position = {sizes.header_tab[1]*2 + sizes.padding, 0, 0}
         },
         workspace_outer = {
             parent = "header",
@@ -2618,9 +2641,17 @@ local function handle_changes()
         for index, widget in ipairs(sessions_grid_widgets) do
             widget.content.current_grid_index = index
         end
-        sessions_grid:select_grid_index(selected_grid_index)
+        local widget_count = #sessions_grid_widgets
+        if selected_grid_index > widget_count then
+            selected_grid_index = widget_count
+        end
         local new_selected_widget = sessions_grid_widgets[selected_grid_index]
-        selected_session_id = new_selected_widget.content.session_id.text
+        if new_selected_widget then
+            sessions_grid:select_grid_index(selected_grid_index)
+            selected_session_id = new_selected_widget.content.session_id.text
+        else
+            sessions_grid:select_grid_index(nil)
+        end
         sessions_grid:force_update_list_size()
 
         local save_data = PDI.data.save_data
@@ -2635,6 +2666,9 @@ local function handle_changes()
         end
         if save_data_session_index then
             table.remove(save_data_sessions_index, save_data_session_index)
+        end
+        if not new_selected_widget then
+            selected_session_id = save_data_sessions_index[#save_data_sessions_index]
         end
         PDI.save_manager.save("save_data", save_data)
         :next(
@@ -2660,20 +2694,16 @@ local function handle_changes()
 
                 loaded_report = report
 
-                if hash_check or selected_session_id == "local" then
+                if hash_check or in_game or selected_session_id == "local" then
                     return PDI.promise.resolved()
                 end
                 return PDI.session_manager.save_session()
-            end,
-            function(err)
-                PDI.debug("handle_changes_load_report_1", err)
-                error_message = err
-                loading = false
             end
         )
         :next(
             function()
-                if active_scenegraph ~= "reports" then
+                if not loaded_report or active_scenegraph ~= "reports" then
+                    loading = false
                     return
                 end
                 ui_manager.setup_pivot_table()
@@ -2681,8 +2711,9 @@ local function handle_changes()
             end
         )
         :catch(function(err) 
-            PDI.debug("handle_changes_load_report_2", err) 
-            error_message = err
+            PDI.debug("handle_changes_load_report", err) 
+            loaded_report = nil
+            error_message = tostring(err)
             loading = false
         end)
     elseif load_edit then
@@ -3684,6 +3715,17 @@ ui_manager.setup_sessions = function()
     local scenegraph_name = "sessions"
     destroy_scenegraphs_for_transition_to(scenegraph_name)
 
+    local apply_sessions_search_filter
+
+    local function sessions_search_logic_function(pass, ui_renderer, ui_style, content, position, size)
+        if active_scenegraph ~= "sessions" then
+            return
+        end
+        if apply_sessions_search_filter then
+            apply_sessions_search_filter(content.input_text)
+        end
+    end
+
     local function report_type_logic_function(pass, ui_renderer, ui_style, content, position, size)
         if active_scenegraph ~= "sessions" then
             return
@@ -3844,6 +3886,38 @@ ui_manager.setup_sessions = function()
         sessions_scrollbar = {
             passes = get_custom_scrollbar_template(),
             scenegraph_id = "sessions_scrollbar"
+        },
+        sessions_search_input = {
+            passes = (function()
+                local passes = get_custom_text_input_template()
+                passes[#passes+1] = {
+                    value_id = "sessions_search_logic",
+                    pass_type = "logic",
+                    value = sessions_search_logic_function
+                }
+                return passes
+            end)(),
+            scenegraph_id = "sessions_search_bar"
+        },
+        sessions_search_count = {
+            passes = {
+                {   content_id = "count",
+                    value_id = "text",
+                    value = "",
+                    pass_type = "text",
+                    style_id = "count",
+                    style = {
+                        text_vertical_alignment = "center",
+                        text_horizontal_alignment = "left",
+                        offset = {0,0,0},
+                        font_type = font_type,
+                        font_size = font_size,
+                        default_font_size = font_size,
+                        text_color = font_color,
+                    },
+                },
+            },
+            scenegraph_id = "sessions_search_count"
         }
     }
     local widgets, widgets_by_name = generate_widgets(widget_templates)
@@ -3851,6 +3925,14 @@ ui_manager.setup_sessions = function()
     local scenegraph = generate_scenegraph(scenegraph_name, widgets, widgets_by_name)
 
     update_font_sizes(widgets, scenegraph_name)
+
+    local search_input_content = widgets_by_name.sessions_search_input.content
+    search_input_content.input_text = sessions_search_text
+    search_input_content.placeholder_text = mod:localize("mloc_session_search")
+    search_input_content.caret_position = Utf8.string_length(sessions_search_text) + 1
+    search_input_content.force_caret_update = true
+
+    local search_count_content = widgets_by_name.sessions_search_count.content.count
 
     local item_size = get_block_size(6,2,1,sizes.scrollbar_width,sizes.header_2_height)
 
@@ -3914,6 +3996,135 @@ ui_manager.setup_sessions = function()
     end
 
     local session_item_size = scenegraph.sessions_item_inner.size
+
+    local function add_havoc_modifier_passes(item_template, havoc_circumstances)
+        local modifier_ui_data = {}
+
+        for i = 1, math.min(#havoc_circumstances, 4) do
+            local circumstance_template = circumstance_templates[havoc_circumstances[i]]
+            local circumstance_ui = circumstance_template and circumstance_template.ui
+
+            if circumstance_ui and circumstance_ui.icon and circumstance_ui.display_name then
+                modifier_ui_data[#modifier_ui_data + 1] = circumstance_ui
+            end
+        end
+
+        local modifier_count = #modifier_ui_data
+
+        if modifier_count == 0 then
+            return
+        end
+
+        local strip_width = session_item_size[1]
+        local icon_size = session_item_size[1] * (48 / 483)
+        local icon_gap = 4
+        local right_padding = 8
+        local first_icon_x = strip_width - right_padding - modifier_count * icon_size - (modifier_count - 1) * icon_gap
+
+        for i = 1, modifier_count do
+            local circumstance_ui = modifier_ui_data[i]
+            local hotspot_id = "havoc_modifier_hotspot_" .. i
+            local icon_offset = first_icon_x + (i - 1) * (icon_size + icon_gap)
+            local tooltip_text = Localize(circumstance_ui.display_name)
+            local tooltip_font_size = font_size * 0.75
+            local tooltip_horizontal_padding = 12
+            local tooltip_renderer = renderers.offscreen_renderer_2.renderer
+            local tooltip_text_width = UIRenderer.text_size(
+                tooltip_renderer,
+                tooltip_text,
+                font_type,
+                tooltip_font_size
+            )
+            local tooltip_width = math.min(
+                strip_width - 12,
+                math.ceil(tooltip_text_width + tooltip_horizontal_padding * 2)
+            )
+            local tooltip_height = 30
+            local tooltip_offset_x = math.max(
+                6,
+                math.min(
+                    icon_offset + icon_size * 0.5 - tooltip_width * 0.5,
+                    strip_width - tooltip_width - 6
+                )
+            )
+            local tooltip_offset_y = -tooltip_height - 4
+            local function is_modifier_hovered(content)
+                local hotspot = content[hotspot_id]
+
+                return hotspot and hotspot.is_hover
+            end
+
+            item_template.passes[#item_template.passes + 1] = {
+                value_id = "havoc_modifier_icon_" .. i,
+                value = circumstance_ui.icon,
+                pass_type = "texture",
+                scenegraph_id = "sessions_item_circumstance",
+                style = {
+                    vertical_alignment = "center",
+                    horizontal_alignment = "left",
+                    size = {icon_size, icon_size},
+                    offset = {icon_offset, 0, 5},
+                    color = circumstance_color,
+                },
+            }
+            item_template.passes[#item_template.passes + 1] = {
+                content_id = hotspot_id,
+                pass_type = "hotspot",
+                scenegraph_id = "sessions_item_circumstance",
+                style = {
+                    vertical_alignment = "center",
+                    horizontal_alignment = "left",
+                    size = {icon_size, icon_size},
+                    offset = {icon_offset, 0, 40},
+                },
+            }
+            item_template.passes[#item_template.passes + 1] = {
+                pass_type = "rect",
+                scenegraph_id = "sessions_item_circumstance",
+                visibility_function = is_modifier_hovered,
+                style = {
+                    color = {245, 0, 0, 0},
+                    vertical_alignment = "top",
+                    horizontal_alignment = "left",
+                    size = {tooltip_width, tooltip_height},
+                    offset = {tooltip_offset_x, tooltip_offset_y, 30},
+                },
+            }
+            item_template.passes[#item_template.passes + 1] = {
+                value_id = "havoc_modifier_tooltip_frame_" .. i,
+                value = "content/ui/materials/frames/line_light",
+                pass_type = "texture",
+                scenegraph_id = "sessions_item_circumstance",
+                visibility_function = is_modifier_hovered,
+                style = {
+                    vertical_alignment = "top",
+                    horizontal_alignment = "left",
+                    size = {tooltip_width, tooltip_height},
+                    offset = {tooltip_offset_x, tooltip_offset_y, 31},
+                    color = circumstance_color,
+                    scale_to_material = true,
+                },
+            }
+            item_template.passes[#item_template.passes + 1] = {
+                value_id = "havoc_modifier_tooltip_" .. i,
+                value = tooltip_text,
+                pass_type = "text",
+                scenegraph_id = "sessions_item_circumstance",
+                visibility_function = is_modifier_hovered,
+                style = {
+                    vertical_alignment = "top",
+                    horizontal_alignment = "left",
+                    text_vertical_alignment = "center",
+                    text_horizontal_alignment = "center",
+                    size = {tooltip_width, tooltip_height},
+                    font_type = font_type,
+                    font_size = tooltip_font_size,
+                    text_color = circumstance_color,
+                    offset = {tooltip_offset_x, tooltip_offset_y, 32},
+                },
+            }
+        end
+    end
 
     local function get_item_template()
         local item_template = {
@@ -4259,6 +4470,7 @@ ui_manager.setup_sessions = function()
 
     local widget_templates = {}
     local widget_lookup = {}
+    local search_text_lookup = {}
 
     for i = #sessions_index, 1, -1 do
         local widget_index = #widget_templates+1
@@ -4277,8 +4489,19 @@ ui_manager.setup_sessions = function()
             item_template.passes[5].style.default_font_size = font_size * 0.9
         
             local circumstance = session.mission_data and session.mission_data.circumstance
+            local havoc_rank = session.havoc_rank
+            local havoc_circumstances = session.havoc_circumstances or {}
 
-            if circumstance then
+            if havoc_rank then
+                item_template.passes[6].style.visible = true
+                item_template.passes[7].style.visible = true
+                item_template.passes[8].style.visible = true
+                item_template.passes[9].style.visible = true
+                item_template.passes[9].value = Localize("loc_havoc_name") .. " " .. tostring(havoc_rank)
+                item_template.passes[10].style.visible = true
+                item_template.passes[10].value = "content/ui/materials/icons/generic/havoc"
+                add_havoc_modifier_passes(item_template, havoc_circumstances)
+            elseif circumstance then
                 local circumstance_template = circumstance_templates[circumstance]
                 local circumstance_template_ui = circumstance_template and circumstance_template.ui
                 if circumstance_template_ui then
@@ -4299,6 +4522,39 @@ ui_manager.setup_sessions = function()
                 local pass_template = item_template.passes[pass_index]
                 pass_template.pass_type = "rect"
             end
+
+            local search_terms = {mission_name}
+            if havoc_rank then
+                search_terms[#search_terms+1] = Localize("loc_havoc_name") .. " " .. tostring(havoc_rank)
+                for _, havoc_circumstance in ipairs(havoc_circumstances) do
+                    local circumstance_template = circumstance_templates[havoc_circumstance]
+                    local circumstance_ui = circumstance_template and circumstance_template.ui
+                    if circumstance_ui and circumstance_ui.display_name then
+                        search_terms[#search_terms+1] = Localize(circumstance_ui.display_name)
+                    end
+                end
+            elseif circumstance then
+                local circumstance_template = circumstance_templates[circumstance]
+                local circumstance_template_ui = circumstance_template and circumstance_template.ui
+                if circumstance_template_ui and circumstance_template_ui.display_name then
+                    search_terms[#search_terms+1] = Localize(circumstance_template_ui.display_name)
+                end
+            end
+            local outcome_localized = session.outcome == "won" and mod:localize("mloc_session_won")
+                or session.outcome == "lost" and mod:localize("mloc_session_lost")
+            if outcome_localized then
+                search_terms[#search_terms+1] = outcome_localized
+            end
+            if session.difficulty then
+                local is_auric = session.mission_data and session.mission_data.category and true or false
+                for _, danger_setting in ipairs(DangerSettings) do
+                    if danger_setting.challenge == session.difficulty and danger_setting.is_auric == is_auric then
+                        search_terms[#search_terms+1] = Localize(danger_setting.display_name)
+                        break
+                    end
+                end
+            end
+            search_text_lookup[widget_index] = string.lower(table.concat(search_terms, " "))
 
             local session_info_text = ""
 
@@ -4337,9 +4593,15 @@ ui_manager.setup_sessions = function()
 
             local session_on_clicked_callback = function()
                 if session_id ~= selected_session_id then
-                    local grid = scenegraphs_data.sessions.grids.sessions.grid
-                    local scroll_percentage = grid:get_scrollbar_percentage_by_index(widget_index)
-                    grid:select_grid_index(widget_index, scroll_percentage, true)
+                    local grid_settings = scenegraphs_data.sessions.grids.sessions
+                    local grid = grid_settings.grid
+                    for index, widget in ipairs(grid_settings.widgets) do
+                        if widget.content.session_id.text == session_id then
+                            local scroll_percentage = grid:get_scrollbar_percentage_by_index(index)
+                            grid:select_grid_index(index, scroll_percentage, true)
+                            break
+                        end
+                    end
                 end
             end
 
@@ -4369,16 +4631,103 @@ ui_manager.setup_sessions = function()
 
     local grid = generate_grid(scenegraph_name, scenegraph_name, widgets, widgets_by_name, "workspace_inner", "down", {sizes.padding,sizes.padding}, "sessions_scrollbar", "sessions_pivot")
 
+    local all_session_widgets = {}
     for index, widget in ipairs(widgets) do
         widget.content.size = scenegraph.sessions_item_inner.size
         widget.content.current_grid_index = index
         widget.content.grid = grid
+        widget.content.search_text = search_text_lookup[index]
+        all_session_widgets[index] = widget
     end
 
     local widget_index = widget_lookup[selected_session_id]
 
     local scroll_percentage = grid:get_scrollbar_percentage_by_index(widget_index)
     grid:select_grid_index(widget_index, scroll_percentage, true)
+
+    search_count_content.text = string.format("%d / %d", #widgets, #all_session_widgets)
+
+    local current_search_filter
+    apply_sessions_search_filter = function(raw_search_text)
+        raw_search_text = raw_search_text or ""
+        local search_text = string.lower(raw_search_text)
+        if search_text == current_search_filter then
+            return
+        end
+        current_search_filter = search_text
+        sessions_search_text = raw_search_text
+
+        local search_terms = {}
+        local pos = 1
+        local search_len = #search_text
+        while pos <= search_len do
+            local term
+            local quote_start = string.find(search_text, '"', pos, true)
+            local word_start = string.find(search_text, "%S", pos)
+            if not word_start then
+                break
+            elseif quote_start and quote_start == word_start then
+                local quote_end = string.find(search_text, '"', quote_start + 1, true)
+                if quote_end then
+                    term = string.sub(search_text, quote_start + 1, quote_end - 1)
+                    pos = quote_end + 1
+                else
+                    term = string.sub(search_text, quote_start + 1)
+                    pos = search_len + 1
+                end
+                term = string.match(term, "^%s*(.-)%s*$")
+            else
+                local word_end = string.find(search_text, "%s", word_start) or (search_len + 1)
+                term = string.sub(search_text, word_start, word_end - 1)
+                pos = word_end
+            end
+            if term ~= "" then
+                search_terms[#search_terms+1] = term
+            end
+        end
+
+        local current_sessions_data = PDI.data.save_data.sessions
+        for i = #widgets, 1, -1 do
+            widgets[i] = nil
+        end
+        for _, widget in ipairs(all_session_widgets) do
+            local widget_session_id = widget.content.session_id.text
+            local widget_search_text = widget.content.search_text
+            local matches = true
+            for _, term in ipairs(search_terms) do
+                if not string.find(widget_search_text, term, 1, true) then
+                    matches = false
+                    break
+                end
+            end
+            if current_sessions_data[widget_session_id] and matches then
+                local grid_index = #widgets+1
+                widgets[grid_index] = widget
+                widget.content.current_grid_index = grid_index
+            end
+        end
+        grid:force_update_list_size()
+
+        search_count_content.text = string.format("%d / %d", #widgets, #all_session_widgets)
+
+        local selected_widget_index
+        for index, widget in ipairs(widgets) do
+            if widget.content.session_id.text == selected_session_id then
+                selected_widget_index = index
+                break
+            end
+        end
+        if selected_widget_index then
+            local selected_scroll_percentage = grid:get_scrollbar_percentage_by_index(selected_widget_index)
+            grid:select_grid_index(selected_widget_index, selected_scroll_percentage, true)
+        else
+            grid:select_grid_index(nil)
+        end
+    end
+
+    if sessions_search_text ~= "" then
+        apply_sessions_search_filter(sessions_search_text)
+    end
 end
 --Function that sets up the reports component
 ui_manager.setup_reports = function()
@@ -4809,7 +5158,7 @@ ui_manager.setup_reports = function()
 
     local temp_user_reports_array = {}
 
-    if next(user_reports) == nil then
+    if not next(user_reports) then
         local edit_report_button_widget = widgets_by_name.report_edit
         edit_report_button_widget.visible = false
         local report_title_widget = widgets_by_name.report_title
@@ -4823,7 +5172,7 @@ ui_manager.setup_reports = function()
     end
 
     table.sort(temp_user_reports_array,function (v1,v2) return v1.name < v2.name end)
-    
+
     local function select_report(widget_index, report_id)
         if report_id == selected_report_id then
             return
@@ -7623,7 +7972,7 @@ ui_manager.setup_edit_pivot_table = function()
     edit_pivot_table_functions.create_dataset_field_widgets = function(dataset_name)
         local scenegraph = edit_pivot_table_functions.get_scenegraph()
         local dataset_template = PDI.dataset_manager.get_dataset_template(dataset_name)
-        local dataset_legend = dataset_template.legend
+        local dataset_legend = dataset_template and dataset_template.legend or {}
 
         local widget_templates = {}
 
@@ -7701,23 +8050,25 @@ ui_manager.setup_edit_pivot_table = function()
         edit_mode_cache.selected_report_type = report_type_id
     
         local dataset_template = PDI.dataset_manager.get_dataset_template(dataset_name)
-        local dataset_legend = dataset_template.legend
-        local column_name = template.columns[1]
-        local column_scenegraph_id = "column_item"
-        local column_type = dataset_legend[column_name]
-        local column_widget = edit_pivot_table_functions.create_edit_item_widget(column_name, column_scenegraph_id, column_type)
-        local column_grid_name = "column"
-        local column_renderer_name = renderer_name_lookup[column_grid_name]
-        edit_pivot_table_functions.add_edit_widget_to_renderer(column_widget, column_renderer_name)
-        edit_pivot_table_functions.change_widget_grid(column_widget, column_grid_name)
+        local dataset_legend = dataset_template and dataset_template.legend or {}
+        local column_name = template.columns and template.columns[1]
+        if column_name then
+            local column_scenegraph_id = "column_item"
+            local column_type = dataset_legend[column_name] or "string"
+            local column_widget = edit_pivot_table_functions.create_edit_item_widget(column_name, column_scenegraph_id, column_type)
+            local column_grid_name = "column"
+            local column_renderer_name = renderer_name_lookup[column_grid_name]
+            edit_pivot_table_functions.add_edit_widget_to_renderer(column_widget, column_renderer_name)
+            edit_pivot_table_functions.change_widget_grid(column_widget, column_grid_name)
+        end
     
-        local rows = template.rows
+        local rows = template.rows or {}
         local rows_scenegraph_id = "rows_item"
         local rows_grid_name = "rows"
         local rows_renderer_name = renderer_name_lookup[rows_grid_name]
     
         for _, row_name in ipairs(rows) do
-            local row_type = dataset_legend[row_name]
+            local row_type = dataset_legend[row_name] or "string"
             local rows_widget = edit_pivot_table_functions.create_edit_item_widget(row_name, rows_scenegraph_id, row_type)
             edit_pivot_table_functions.add_edit_widget_to_renderer(rows_widget, rows_renderer_name)
             edit_pivot_table_functions.change_widget_grid(rows_widget, rows_grid_name)

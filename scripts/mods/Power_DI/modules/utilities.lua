@@ -1,6 +1,7 @@
 local mod = get_mod("Power_DI")
 local DMF = get_mod("DMF")
 local MD5 = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\libraries\md5]])
+local Serialize = require("scripts/foundation/utilities/serialize")
 local PDI
 
 --The async save functions only support the following data types--
@@ -220,7 +221,7 @@ utilities.is_array = function(input_table)
 
     local max_check = math.min(5,array_count)
 
-    for i = 1,5,1 do
+    for i = 1, max_check do
         if input_table[i] == nil then
             return false
         end
@@ -228,12 +229,13 @@ utilities.is_array = function(input_table)
     return true
 end
 
---Function to hash a table, uses MD5--
+--Function to deterministically hash a value/table, uses Darktide's sorted-key Serialize + MD5--
 utilities.hash = function(input_table)
+    if input_table == nil then
+        return MD5.sumhexa("nil")
+    end
     local safe_table = utilities.safe_clone(input_table, false, true)
-    local json_string = cjson.encode(safe_table)
-    local hash = MD5.sumhexa(json_string)
-    return hash
+    return MD5.sumhexa(Serialize.save(safe_table))
 end
 
 --Function to recreate the meta table for a master item--
@@ -277,23 +279,83 @@ utilities.set_master_item_meta_table = function(item_instance)
     return item_instance
 end
 
+local localization_entries = {}
+local localization_prefix_map = {}
+
+--Register a plugin mod as a fallback localization source for Power DI UI & reports--
+--opts = { prefixes = { "mloc_cap_", ... } } (optional fast-path prefixes)
+utilities.register_localization_mod = function(plugin_mod, opts)
+    if not plugin_mod or type(plugin_mod.localize) ~= "function" then
+        return false
+    end
+
+    local prefixes = opts and type(opts.prefixes) == "table" and opts.prefixes or nil
+    local existing_entry = nil
+    for i = 1, #localization_entries do
+        if localization_entries[i].mod == plugin_mod then
+            existing_entry = localization_entries[i]
+            break
+        end
+    end
+
+    if existing_entry then
+        existing_entry.prefixes = prefixes
+    else
+        existing_entry = { mod = plugin_mod, prefixes = prefixes }
+        localization_entries[#localization_entries + 1] = existing_entry
+    end
+
+    if prefixes then
+        for i = 1, #prefixes do
+            local prefix = prefixes[i]
+            if type(prefix) == "string" and prefix ~= "" then
+                local existing_owner = localization_prefix_map[prefix]
+                if existing_owner and existing_owner ~= plugin_mod then
+                    mod:warning("Duplicate localization prefix '%s' registered by multiple Power DI plugins", prefix)
+                end
+                localization_prefix_map[prefix] = plugin_mod
+            end
+        end
+    end
+    return true
+end
+
 --Function to handle localization--
 utilities.localize = function(input_string)
-    if not input_string then
-        return
+    if input_string == nil then
+        return nil
+    end
+    if type(input_string) ~= "string" then
+        return input_string
     end
     local prefix = string.sub(input_string,1,4)
     if prefix == "loc_" then
         return Localize(input_string)
-    else
-        local localized_string = mod:localize(input_string)
-        local starting_character = string.sub(localized_string,1,1)
-        if starting_character == "<" then
-            return input_string
-        else
-            return localized_string
+    end
+
+    -- Fast-path for registered plugin prefixes
+    for registered_prefix, plugin_mod in pairs(localization_prefix_map) do
+        if string.sub(input_string, 1, #registered_prefix) == registered_prefix then
+            local plugin_localized = plugin_mod:localize(input_string)
+            if type(plugin_localized) == "string" and string.sub(plugin_localized, 1, 1) ~= "<" then
+                return plugin_localized
+            end
         end
     end
+
+    local localized_string = mod:localize(input_string)
+    if type(localized_string) == "string" and string.sub(localized_string, 1, 1) ~= "<" then
+        return localized_string
+    end
+
+    for i = 1, #localization_entries do
+        local plugin_localized = localization_entries[i].mod:localize(input_string)
+        if type(plugin_localized) == "string" and string.sub(plugin_localized, 1, 1) ~= "<" then
+            return plugin_localized
+        end
+    end
+
+    return input_string
 end
 
 return utilities

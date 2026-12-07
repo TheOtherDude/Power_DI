@@ -90,4 +90,10 @@ lookup_manager.get_available_lookup_tables = function()
     return output
 end
 
+--Release cached game and custom lookup tables on mod unload--
+lookup_manager.clear_cache = function()
+    game_lookup_tables = {}
+    registered_lookup_tables = {}
+end
+
 return lookup_manager

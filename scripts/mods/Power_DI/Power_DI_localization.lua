@@ -116,6 +116,12 @@ return {
 		["zh-cn"] = "将会在控制台输出更多数据",
 		["zh-tw"] = "將在控制台輸出更多資訊",
 	},
+	benchmark_mode_title = {
+		en = "Benchmark mode",
+	},
+	benchmark_mode_tooltip = {
+		en = "Log dataset timing and Lua heap summaries to console without enabling extra debug recording",
+	},
 	date_format_title = {
 		en = "Date format",
 		["zh-cn"] = "日期格式",
@@ -167,6 +173,11 @@ return {
 		en = "Sessions",
 		["zh-cn"] = "会话",
 		["zh-tw"] = "會話",
+	},
+	mloc_session_search = {
+		en = "Search...",
+		["zh-cn"] = "搜索…",
+		["zh-tw"] = "搜尋…",
 	},
 	mloc_session_category = {
 		en = "Category: ",

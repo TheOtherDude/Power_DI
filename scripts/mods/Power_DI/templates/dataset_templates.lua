@@ -6,9 +6,11 @@ local dataset_templates
 local attack_reports = function(data)
     local UnitSpawnerManager = data.datasource_proxies.UnitSpawnerManager
     local PlayerProfiles = {}
+    local HEAL_SYNC_QUIET_GAP = 0.20
+    local minion_damage_state = {}
     local minion_categories = data.lookup_proxies.minion_categories
     local damage_categories = data.lookup_proxies.damage_categories
-    local is_local_session = mod.get_loaded_session_id() == "local"
+    local is_local_session = (data.session_info and data.session_info.session_id or mod.get_loaded_session_id()) == "local"
     data:append_dataset("AttackReportManager")
     :next(
         function()
@@ -74,12 +76,102 @@ local attack_reports = function(data)
                             v.defender_name = player_profile and player_profile.name
                         end
 
-                        if v.attack_result == "died" then
+                        if defender_template_name == "minion" and defender_max_health and defender_max_health > 0 then
+                            local raw_damage = v.damage or 0
+                            local dmg = math.max(raw_damage, 0)
+                            local is_died = v.attack_result == "died"
+
+                            if dmg <= 0 then
+                                v.killed = is_died and 1 or 0
+                                v.health_damage = 0
+                                if is_died then
+                                    minion_damage_state[defending_unit_uuid] = nil
+                                end
+                            else
+                                local snap = v.attacked_unit_damage_taken
+                                local t = v.time
+
+                                if is_local_session and type(snap) == "number" and snap >= 0 then
+                                    local pre_hit_deficit = math.max(snap - dmg, 0)
+                                    local remaining_health = math.max(defender_max_health - pre_hit_deficit, 0)
+                                    v.health_damage = math.min(dmg, remaining_health)
+
+                                    if is_died then
+                                        v.killed = 1
+                                        minion_damage_state[defending_unit_uuid] = nil
+                                    else
+                                        v.killed = 0
+                                        local state = minion_damage_state[defending_unit_uuid]
+                                        if not state then
+                                            state = {
+                                                deficit = 0,
+                                                last_snap = nil,
+                                                last_time = t,
+                                            }
+                                            minion_damage_state[defending_unit_uuid] = state
+                                        end
+                                        state.deficit = math.min(snap, defender_max_health)
+                                        if t then
+                                            state.last_time = t
+                                        end
+                                        state.last_snap = snap
+                                    end
+                                else
+                                    local is_post_hit = v.attack_type == "buff"
+                                    local state = minion_damage_state[defending_unit_uuid]
+
+                                    if not state then
+                                        local init_deficit = 0
+                                        if type(snap) == "number" and snap > 0 and snap < defender_max_health then
+                                            init_deficit = is_died and snap or math.max(snap - dmg, 0)
+                                        end
+                                        state = {
+                                            deficit = init_deficit,
+                                            last_snap = nil,
+                                            last_time = t,
+                                        }
+                                        minion_damage_state[defending_unit_uuid] = state
+                                    elseif type(snap) == "number" and snap >= 0 then
+                                        if not is_died then
+                                            local eff_snap = is_post_hit and math.max(snap - dmg, 0) or snap
+                                            if state.last_snap and snap < state.last_snap then
+                                                state.deficit = math.min(state.deficit, eff_snap)
+                                            elseif t and state.last_time and (t - state.last_time) > HEAL_SYNC_QUIET_GAP and snap < state.deficit then
+                                                state.deficit = math.min(state.deficit, eff_snap)
+                                            end
+                                        elseif snap < defender_max_health then
+                                            if state.last_snap and snap < state.last_snap then
+                                                state.deficit = math.min(state.deficit, snap)
+                                            elseif t and state.last_time and (t - state.last_time) > HEAL_SYNC_QUIET_GAP and snap < state.deficit then
+                                                state.deficit = snap
+                                            end
+                                        end
+                                    end
+
+                                    local remaining_health = math.max(defender_max_health - state.deficit, 0)
+                                    v.health_damage = math.min(dmg, remaining_health)
+
+                                    if is_died then
+                                        v.killed = 1
+                                        minion_damage_state[defending_unit_uuid] = nil
+                                    else
+                                        v.killed = 0
+                                        state.deficit = state.deficit + v.health_damage
+                                        if t then
+                                            state.last_time = t
+                                        end
+                                        if type(snap) == "number" then
+                                            state.last_snap = snap
+                                        end
+                                    end
+                                end
+                            end
+                        elseif v.attack_result == "died" then
                             v.killed = 1
                             local attacked_unit_damage_taken = v.attacked_unit_damage_taken
-                            if defender_max_health and not is_local_session then
+                            if defender_max_health and attacked_unit_damage_taken and not is_local_session then
                                 v.health_damage = defender_max_health - attacked_unit_damage_taken
-                            elseif defender_max_health and is_local_session then
+                            elseif defender_max_health and attacked_unit_damage_taken and is_local_session then
                                 v.health_damage = defender_max_health - attacked_unit_damage_taken + v.damage
                             else
                                 v.health_damage = 1
@@ -93,16 +185,7 @@ local attack_reports = function(data)
                     local damage_profile_name = v.damage_profile_name
                     v.damage_category = damage_profile_name and damage_categories[damage_profile_name]
                     v.critical_hit = v.is_critical_strike and 1 or 0
-                    v.is_critical_strike = nil
                     v.weakspot_hit = v.hit_weakspot and 1 or 0
-                    v.hit_weakspot = nil
-                    v.attack_direction = nil
-                    v.hit_world_position = nil
-                    v.attacked_unit_uuid = nil
-                    v.attacked_unit_position = nil
-                    v.attacking_unit_uuid = nil
-                    v.attacking_unit_position = nil
-                    --v.attacked_unit_damage_taken = nil 
                 end
             )
         end
@@ -110,6 +193,12 @@ local attack_reports = function(data)
     :next(
         function()
             data:complete_dataset()
+        end
+    )
+    :next(
+        nil,
+        function(err)
+            data:fail_dataset(err)
         end
     )
 end
@@ -619,6 +708,7 @@ dataset_templates = {
     attack_reports = {
         name = "mloc_dataset_attack_reports",
         dataset_function = attack_reports,
+        prune_to_legend = true,
         required_datasources = {
             "AttackReportManager",
             "UnitSpawnerManager",

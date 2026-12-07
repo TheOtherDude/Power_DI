@@ -105,6 +105,13 @@ local mod_settings_data = {
                 type = "checkbox",
                 default_value = false,
             },
+            {
+                setting_id = "benchmark_mode",
+                title = "benchmark_mode_title",
+                tooltip = "benchmark_mode_tooltip",
+                type = "checkbox",
+                default_value = false,
+            },
 		}
 	}
 }

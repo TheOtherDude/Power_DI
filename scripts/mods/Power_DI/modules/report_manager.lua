@@ -3,14 +3,306 @@ local PDI, user_reports
 local report_manager = {}
 report_manager.registered_reports = {}
 
+local function rejected_promise(err)
+    local p = PDI.promise:new()
+    p:reject(err)
+    return p
+end
+
+local function compute_report_cache_hash(report_template, dataset_hash)
+    return PDI.utilities.hash({
+        report = PDI.utilities.hash(report_template),
+        dataset = dataset_hash,
+    })
+end
+
+local FILTER_ALLOWED_IDENTIFIERS = {
+    ["and"] = true,
+    ["or"] = true,
+    ["not"] = true,
+    ["true"] = true,
+    ["false"] = true,
+    ["nil"] = true,
+    localize = true,
+}
+
+local CALC_ALLOWED_IDENTIFIERS = {
+    ["and"] = true,
+    ["or"] = true,
+    ["not"] = true,
+    ["true"] = true,
+    ["false"] = true,
+    ["nil"] = true,
+}
+
+local function scan_number_end(expr, i)
+    local len = #expr
+    local s, e = string.find(expr, "^0[xX][%da-fA-F]+", i)
+    if s then
+        return e
+    end
+    local j = i
+    local saw_digit = false
+    while j <= len and string.match(string.sub(expr, j, j), "[%d]") do
+        saw_digit = true
+        j = j + 1
+    end
+    if j <= len and string.sub(expr, j, j) == "." then
+        local k = j + 1
+        local frac_digit = false
+        while k <= len and string.match(string.sub(expr, k, k), "[%d]") do
+            frac_digit = true
+            k = k + 1
+        end
+        if saw_digit or frac_digit then
+            saw_digit = true
+            j = k
+        end
+    end
+    if not saw_digit then
+        return nil
+    end
+    if j <= len then
+        local exp_ch = string.sub(expr, j, j)
+        if exp_ch == "e" or exp_ch == "E" then
+            local k = j + 1
+            if k <= len then
+                local sign = string.sub(expr, k, k)
+                if sign == "+" or sign == "-" then
+                    k = k + 1
+                end
+            end
+            local exp_start = k
+            while k <= len and string.match(string.sub(expr, k, k), "[%d]") do
+                k = k + 1
+            end
+            if k > exp_start then
+                j = k
+            end
+        end
+    end
+    return j - 1
+end
+
+local function collect_sorted_value_labels(value_templates)
+    local sorted_labels = {}
+    for _, value_template_2 in ipairs(value_templates or {}) do
+        if value_template_2.type ~= "calculated_field" and type(value_template_2.label) == "string" and value_template_2.label ~= "" then
+            sorted_labels[#sorted_labels + 1] = value_template_2.label
+        end
+    end
+    table.sort(sorted_labels, function(a, b)
+        if #a ~= #b then
+            return #a > #b
+        end
+        return a < b
+    end)
+    return sorted_labels
+end
+
+--Replace bare identifiers outside quoted string literals and normalize = / ~ operators--
+--Returns compiled_expr, nil on success, or nil, unknown_identifier on missing/unknown field--
+local function compile_filter_expression(expr, legend)
+    local out = {}
+    local i, len = 1, #expr
+    while i <= len do
+        local ch = string.sub(expr, i, i)
+        if ch == '"' or ch == "'" then
+            local quote = ch
+            local j = i + 1
+            while j <= len do
+                local c = string.sub(expr, j, j)
+                if c == "\\" then
+                    j = j + 2
+                elseif c == quote then
+                    j = j + 1
+                    break
+                else
+                    j = j + 1
+                end
+            end
+            out[#out + 1] = string.sub(expr, i, j - 1)
+            i = j
+        elseif string.match(ch, "[%d]") or (ch == "." and i < len and string.match(string.sub(expr, i + 1, i + 1), "[%d]")) then
+            local num_end = scan_number_end(expr, i) or i
+            out[#out + 1] = string.sub(expr, i, num_end)
+            i = num_end + 1
+        elseif string.match(ch, "[%a_]") then
+            local s, e = string.find(expr, "^[%a_][%w_]*", i)
+            local ident = string.sub(expr, s, e)
+            if legend[ident] ~= nil then
+                out[#out + 1] = "localize(arg1."..ident..")"
+            elseif FILTER_ALLOWED_IDENTIFIERS[ident] then
+                out[#out + 1] = ident
+            else
+                return nil, ident
+            end
+            i = e + 1
+        elseif ch == "=" then
+            local prev_ch = i > 1 and string.sub(expr, i - 1, i - 1) or ""
+            local next_ch = i < len and string.sub(expr, i + 1, i + 1) or ""
+            if next_ch == "=" then
+                out[#out + 1] = "=="
+                i = i + 2
+            elseif prev_ch == "<" or prev_ch == ">" or prev_ch == "~" then
+                out[#out + 1] = "="
+                i = i + 1
+            else
+                out[#out + 1] = "=="
+                i = i + 1
+            end
+        elseif ch == "~" then
+            local next_ch = i < len and string.sub(expr, i + 1, i + 1) or ""
+            if next_ch == "=" then
+                out[#out + 1] = "~="
+                i = i + 2
+            else
+                out[#out + 1] = "~="
+                i = i + 1
+            end
+        else
+            out[#out + 1] = ch
+            i = i + 1
+        end
+    end
+    return table.concat(out), nil
+end
+
+--Replace value labels longest-first with identifier boundaries outside quoted strings--
+--Returns compiled_expr, nil on success, or nil, unknown_identifier on unknown identifier--
+local function compile_calculated_field_expression(expr, sorted_labels)
+    local out = {}
+    local i, len = 1, #expr
+    while i <= len do
+        local ch = string.sub(expr, i, i)
+        if ch == '"' or ch == "'" then
+            local quote = ch
+            local j = i + 1
+            while j <= len do
+                local c = string.sub(expr, j, j)
+                if c == "\\" then
+                    j = j + 2
+                elseif c == quote then
+                    j = j + 1
+                    break
+                else
+                    j = j + 1
+                end
+            end
+            out[#out + 1] = string.sub(expr, i, j - 1)
+            i = j
+        else
+            local matched_label = nil
+            local prev_ch = i > 1 and string.sub(expr, i - 1, i - 1) or ""
+            for li = 1, #sorted_labels do
+                local label = sorted_labels[li]
+                local llen = #label
+                if llen > 0 and string.sub(expr, i, i + llen - 1) == label then
+                    local next_ch = (i + llen <= len) and string.sub(expr, i + llen, i + llen) or ""
+                    local starts_word = string.match(string.sub(label, 1, 1), "[%w_]") ~= nil
+                    local ends_word = string.match(string.sub(label, llen, llen), "[%w_]") ~= nil
+                    local left_ok = (not starts_word) or (prev_ch == "") or (string.match(prev_ch, "[%w_]") == nil)
+                    local right_ok = (not ends_word) or (next_ch == "") or (string.match(next_ch, "[%w_]") == nil)
+                    if left_ok and right_ok then
+                        matched_label = label
+                        break
+                    end
+                end
+            end
+            if matched_label then
+                if string.match(matched_label, "^[%a_][%w_]*$") then
+                    out[#out + 1] = "arg1."..matched_label
+                else
+                    out[#out + 1] = string.format("arg1[%q]", matched_label)
+                end
+                i = i + #matched_label
+            elseif string.match(ch, "[%d]") or (ch == "." and i < len and string.match(string.sub(expr, i + 1, i + 1), "[%d]")) then
+                local num_end = scan_number_end(expr, i) or i
+                out[#out + 1] = string.sub(expr, i, num_end)
+                i = num_end + 1
+            elseif string.match(ch, "[%a_]") then
+                local s, e = string.find(expr, "^[%a_][%w_]*", i)
+                local ident = string.sub(expr, s, e)
+                if CALC_ALLOWED_IDENTIFIERS[ident] then
+                    out[#out + 1] = ident
+                else
+                    return nil, ident
+                end
+                i = e + 1
+            elseif ch == "=" then
+                local next_ch = i < len and string.sub(expr, i + 1, i + 1) or ""
+                if next_ch == "=" then
+                    out[#out + 1] = "=="
+                    i = i + 2
+                elseif prev_ch == "<" or prev_ch == ">" or prev_ch == "~" then
+                    out[#out + 1] = "="
+                    i = i + 1
+                else
+                    out[#out + 1] = "=="
+                    i = i + 1
+                end
+            else
+                out[#out + 1] = ch
+                i = i + 1
+            end
+        end
+    end
+    return table.concat(out), nil
+end
+
+local function validate_report_availability(template, dataset_template)
+    if not dataset_template then
+        return false, "Report \""..tostring(template and template.name).."\" is unavailable: dataset \""..tostring(template and template.dataset_name).."\" is not registered (required plugin may be disabled)."
+    end
+    local legend = dataset_template.legend or {}
+    for _, col in ipairs(template.columns or {}) do
+        if col and col ~= "" and legend[col] == nil then
+            return false, "Report \""..tostring(template.name).."\" is unavailable: column \""..tostring(col).."\" is missing from dataset \""..tostring(template.dataset_name).."\"."
+        end
+    end
+    for _, row in ipairs(template.rows or {}) do
+        if row and row ~= "" and legend[row] == nil then
+            return false, "Report \""..tostring(template.name).."\" is unavailable: row \""..tostring(row).."\" is missing from dataset \""..tostring(template.dataset_name).."\"."
+        end
+    end
+    for _, val in ipairs(template.values or {}) do
+        if val.type ~= "calculated_field" and val.field_name and val.field_name ~= "" and legend[val.field_name] == nil then
+            return false, "Report \""..tostring(template.name).."\" is unavailable: field \""..tostring(val.field_name).."\" is missing from dataset \""..tostring(template.dataset_name).."\"."
+        end
+    end
+    if not template.filter_function_string then
+        for _, filter_string in ipairs(template.filters or {}) do
+            if type(filter_string) == "string" and filter_string ~= "" then
+                local compiled, unknown_ident = compile_filter_expression(filter_string, legend)
+                if not compiled then
+                    return false, "Report \""..tostring(template.name).."\" is unavailable: filter references unavailable field \""..tostring(unknown_ident).."\" (required plugin may be disabled)."
+                end
+            end
+        end
+    end
+    local sorted_labels = collect_sorted_value_labels(template.values)
+    for _, val in ipairs(template.values or {}) do
+        if val.type == "calculated_field" and type(val.function_string) == "string" and val.function_string ~= "" then
+            local compiled, unknown_ident = compile_calculated_field_expression(val.function_string, sorted_labels)
+            if not compiled then
+                return false, "Report \""..tostring(template.name).."\" is unavailable: calculated field \""..tostring(val.label).."\" references unavailable identifier \""..tostring(unknown_ident).."\"."
+            end
+        end
+    end
+    return true
+end
+
 --Generate the filter function from a string, function will be run in separate environment--
-local function generate_filter_function (template)
+local function generate_filter_function (template, session, dataset_template_override)
     PDI.debug("generate_filter_function", "start")
-    local registered_dataset = PDI.dataset_manager.get_dataset_template(template.dataset_name)
+    local registered_dataset = dataset_template_override or PDI.dataset_manager.get_dataset_template(template.dataset_name, session)
+    if not registered_dataset then
+        error("Dataset \""..tostring(template.dataset_name).."\" is unavailable")
+    end
     local function_string = template.filter_function_string
     if not function_string then
         local function_string_prefix = [[local arg1 = select(1, ...) return ]]
-        if template.filters[1] and template.filters[1] ~= "" then
+        if template.filters and template.filters[1] and template.filters[1] ~= "" then
             for i = 1,#template.filters,1 do
                 local filter_string = template.filters[i]
                 function_string = (function_string or "").."("..filter_string..")"
@@ -18,49 +310,65 @@ local function generate_filter_function (template)
                     function_string = function_string.." and "
                 end
             end
-            for field_name, _ in pairs(registered_dataset.legend) do
-                function_string = string.gsub(function_string,field_name,"localize(arg1."..field_name..")")
+            local compiled, unknown_ident = compile_filter_expression(function_string, registered_dataset.legend or {})
+            if not compiled then
+                error("Report filter references unavailable field \""..tostring(unknown_ident).."\"")
             end
-            function_string = string.gsub(function_string,"=","==")
-            function_string = string.gsub(function_string,"~","~=")
-            function_string = function_string_prefix..function_string
+            function_string = function_string_prefix..compiled
         else
             function_string = "return true"
         end
     end
-    local filter_function = Mods.lua.loadstring(function_string)
+    local loader = (Mods and Mods.lua and Mods.lua.loadstring) or loadstring or load
+    local filter_function, load_err = loader(function_string)
+    if not filter_function then
+        error("Invalid report filter expression: "..tostring(load_err))
+    end
     local functions_table = {
         select=select,
         localize = PDI.utilities.localize
     }
-    setfenv(filter_function, functions_table)
-    PDI.debug("generate_filter_function", "start")
+    if setfenv then
+        setfenv(filter_function, functions_table)
+    else
+        filter_function, load_err = load(function_string, "report_filter", "t", functions_table)
+        if not filter_function then
+            error("Invalid report filter expression: "..tostring(load_err))
+        end
+    end
+    PDI.debug("generate_filter_function", "end")
     return filter_function
 end
 --Generate the calculated field functions from strings, functions will be run in separate environment--
 local function generate_calculated_field_functions (template)
     PDI.debug("generate_calculated_field_functions", "start")
     local calculated_field_functions = {}
-    local registered_dataset = PDI.dataset_manager.get_dataset_template(template.dataset_name)
-    local value_templates = template.values
+    local value_templates = template.values or {}
+    local sorted_labels = collect_sorted_value_labels(value_templates)
 
+    local loader = (Mods and Mods.lua and Mods.lua.loadstring) or loadstring or load
     for _, value_template in ipairs(value_templates) do
         if value_template.type == "calculated_field" then
-            local function_string = value_template.function_string
             local function_string_prefix = [[local arg1 = select(1, ...) return ]]
-            for _, value_template_2 in ipairs(value_templates) do
-                local field_name = value_template_2.label                
-                if value_template_2.type ~= "calculated_field" then
-                    function_string = string.gsub(function_string, field_name, "arg1."..field_name)
+            local compiled, unknown_ident = compile_calculated_field_expression(value_template.function_string or "", sorted_labels)
+            if not compiled then
+                error("Calculated field \""..tostring(value_template.label).."\" references unavailable identifier \""..tostring(unknown_ident).."\"")
+            end
+            local function_string = function_string_prefix..compiled
+
+            local calc_function, load_err = loader(function_string)
+            if not calc_function then
+                error("Invalid calculated field formula for \""..tostring(value_template.label).."\": "..tostring(load_err))
+            end
+            if setfenv then
+                setfenv(calc_function, {select=select})
+            else
+                calc_function, load_err = load(function_string, "report_calc", "t", {select=select})
+                if not calc_function then
+                    error("Invalid calculated field formula for \""..tostring(value_template.label).."\": "..tostring(load_err))
                 end
             end
-            function_string = function_string
-            function_string = string.gsub(function_string,"=","==")
-            function_string = function_string_prefix..function_string
-            
-            local filter_function = Mods.lua.loadstring(function_string)
-            setfenv(filter_function, {select=select})
-            calculated_field_functions[value_template.label] = filter_function
+            calculated_field_functions[value_template.label] = calc_function
         end
     end
     PDI.debug("generate_calculated_field_functions", "end")
@@ -116,14 +424,32 @@ end
 --     PDI.debug("generate_legend_cache_coroutine", "end")
 -- end
 
+local function pivot_group_key(val)
+    if val == nil then
+        return "nil"
+    elseif type(val) == "boolean" then
+        return val and "true" or "false"
+    end
+    return val
+end
+
+local function compare_pivot_names(a, b)
+    local na, nb = a.name, b.name
+    if type(na) == type(nb) and (type(na) == "number" or type(na) == "string") then
+        return na < nb
+    end
+    return tostring(na) < tostring(nb)
+end
+
 --Coroutine that generates a pivot table from a dataset--
-local function generate_pivot_table_report_coroutine(template)
+local function generate_pivot_table_report_coroutine(template, session, dataset_override, dataset_template_override)
     PDI.debug("generate_pivot_table_report_coroutine", "start")
 
-    local filter_function = generate_filter_function(template)
-    local dataset_template = PDI.dataset_manager.get_dataset_template(template.dataset_name)
+    session = session or (PDI.data and PDI.data.session_data)
+    local dataset_template = dataset_template_override or PDI.dataset_manager.get_dataset_template(template.dataset_name, session)
+    local filter_function = generate_filter_function(template, session, dataset_template)
     local column_type = dataset_template.legend[template.columns[1]]
-    local dataset = PDI.data.session_data.datasets[template.dataset_name]
+    local dataset = dataset_override or (session and session.datasets and session.datasets[template.dataset_name]) or {}
     local report_output = {}
     report_output.data = {}
     report_output.values_as_rows = {}
@@ -143,7 +469,7 @@ local function generate_pivot_table_report_coroutine(template)
             local current_totals_output = output_data
 
             for _, column_name in ipairs(template.columns) do
-                local column_value = item[column_name] or "nil"
+                local column_value = pivot_group_key(item[column_name])
                 current_totals_output["child_columns"] = current_totals_output["child_columns"] or {}
                 current_totals_output = current_totals_output["child_columns"]
                 current_totals_output[column_value] = current_totals_output[column_value]  or {}
@@ -167,7 +493,7 @@ local function generate_pivot_table_report_coroutine(template)
             local current_row_output = output_data
 
             for _, row_name in ipairs(template.rows) do
-                local row_value = item[row_name] or "nil"
+                local row_value = pivot_group_key(item[row_name])
                 current_row_output["child_rows"] = current_row_output["child_rows"] or {}
                 current_row_output = current_row_output["child_rows"]
                 current_row_output[row_value] = current_row_output[row_value] or {}
@@ -176,7 +502,7 @@ local function generate_pivot_table_report_coroutine(template)
                 local current_column_output = current_row_output
 
                 for _, column_name in ipairs(template.columns) do
-                    local column_value = item[column_name] or "nil"
+                    local column_value = pivot_group_key(item[column_name])
                     current_column_output["child_columns"] = current_column_output["child_columns"] or {}
                     current_column_output = current_column_output["child_columns"]
                     current_column_output[column_value] = current_column_output[column_value]  or {}
@@ -268,7 +594,7 @@ local function generate_pivot_table_report_coroutine(template)
                     generate_rows_structure(row_table, output_row_table.children)
                 end
             end
-            table.sort(output_table, function(a,b) return a.name < b.name end)
+            table.sort(output_table, compare_pivot_names)
         end
     end
 
@@ -297,7 +623,7 @@ local function generate_pivot_table_report_coroutine(template)
                     generate_columns_structure(column_table, output_column_table.children)
                 end
             end
-            table.sort(output_table, function(a,b) return a.name < b.name end)
+            table.sort(output_table, compare_pivot_names)
         end
     end
     
@@ -359,7 +685,10 @@ local function generate_pivot_table_report_coroutine(template)
         generate_values_structure(report_output.data, output_table, report_output.columns, field_name)
     end
     PDI.debug("generate_pivot_table_report_coroutine", "values structure end")
-    PDI.data.session_data.reports[template.id] = report_output
+    if session then
+        session.reports = session.reports or {}
+        session.reports[template.id] = report_output
+    end
     PDI.debug("generate_pivot_table_report_coroutine", "end")
     return report_output
 end
@@ -438,7 +767,7 @@ report_manager.get_user_reports = function()
             local uuid = PDI.utilities.uuid()
             local user_report_template = PDI.utilities.safe_clone(report_template)
             if string.sub(report_template.name,1,5) == "mloc_" then
-                user_report_template.name = mod:localize(user_report_template.name)
+                user_report_template.name = PDI.utilities.localize(user_report_template.name)
             end
             user_report_template.id = uuid
             user_report_template.template_name = report_template.name
@@ -468,19 +797,29 @@ end
 --     return PDI.coroutine_manager.new(generate_legend_cache_coroutine, template)
 -- end
 
-report_manager.check_report_template_hash = function(report_template)
+report_manager.check_report_template_hash = function(report_template, dataset_hash, session)
+    session = session or (PDI.data and PDI.data.session_data)
     local report_id = report_template.id
-    local report_template_hash = PDI.utilities.hash(report_template)
-    local report_hash_lookup = PDI.data.session_data.report_template_hash_lookup
-    local report_hash =  report_hash_lookup and report_hash_lookup[report_id]
+    local report_template_hash = compute_report_cache_hash(report_template, dataset_hash)
+    local report_hash_lookup = session and session.report_template_hash_lookup
+    local report_hash = report_hash_lookup and report_hash_lookup[report_id]
 
     return report_hash and report_hash == report_template_hash
 end
 
 --Function to generate a report, returns a promise, uses coroutines--
-report_manager.generate_report = function(template, force)
+report_manager.generate_report = function(template, force, session)
     local dataset_manager = PDI.dataset_manager
+    session = session or (PDI.data and PDI.data.session_data)
     local report_id = template.id
+    local dataset_name = template.dataset_name
+    local dataset_template = dataset_manager.get_dataset_template(dataset_name, session)
+    local ok_available, unavailable_reason = validate_report_availability(template, dataset_template)
+    if not ok_available then
+        return rejected_promise(unavailable_reason)
+    end
+
+    local dataset_hash = dataset_template.hash
     local dataset_hash_check
     local report_hash_check
     local hash_check
@@ -488,24 +827,25 @@ report_manager.generate_report = function(template, force)
     if force then
         hash_check = false
     else
-        local dataset_name = template.dataset_name
-        local dataset_template = dataset_manager.get_dataset_template(dataset_name)
-        dataset_hash_check = dataset_manager.check_dataset_template_hash(dataset_template)
-        report_hash_check = report_manager.check_report_template_hash(template)
+        dataset_hash_check = dataset_manager.check_dataset_template_hash(dataset_template, session)
+        report_hash_check = report_manager.check_report_template_hash(template, dataset_hash, session)
         hash_check = dataset_hash_check and report_hash_check
     end
 
     if hash_check then
-        local report = PDI.data.session_data.reports[report_id]
+        local report = session and session.reports and session.reports[report_id]
         return PDI.promise.resolved({report, true})
     else
-        local dataset_name = template.dataset_name
         local promise = PDI.promise:new()
-        local dataset_template = dataset_manager.get_dataset_template(dataset_name)
-        dataset_manager.generate_dataset(dataset_template, force)
+        local effective_dataset_hash = dataset_hash
+        dataset_manager.generate_dataset(dataset_template, force, session)
         :next(
-            function()
-                return PDI.coroutine_manager.new(generate_pivot_table_report_coroutine, template)
+            function(ds_result)
+                local generated_dataset = type(ds_result) == "table" and ds_result[1] or nil
+                if type(ds_result) == "table" and ds_result[3] ~= nil then
+                    effective_dataset_hash = ds_result[3]
+                end
+                return PDI.coroutine_manager.new(generate_pivot_table_report_coroutine, template, session, generated_dataset, dataset_template)
             end,
             function(err)
                 return promise:reject(err)
@@ -514,13 +854,14 @@ report_manager.generate_report = function(template, force)
         :next(
             function(data)
                 if data then
-                    local hash = PDI.utilities.hash(template)
-                    local report_hash_lookup = PDI.data.session_data.report_template_hash_lookup
-
-                    if force then
-                        report_hash_lookup[report_id] = nil
-                    else
-                        report_hash_lookup[report_id] = hash
+                    local hash = compute_report_cache_hash(template, effective_dataset_hash)
+                    if session then
+                        session.report_template_hash_lookup = session.report_template_hash_lookup or {}
+                        if force then
+                            session.report_template_hash_lookup[report_id] = nil
+                        else
+                            session.report_template_hash_lookup[report_id] = hash
+                        end
                     end
                     
                     return promise:resolve({data, false})
